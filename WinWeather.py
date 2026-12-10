@@ -3,8 +3,8 @@
 # Поддерживаются два режима работы: оконное приложение (главное окно и окно настроек) и виджет.
 # GitHub: https://github.com/VladislavBanitsky/WinWeather
 # Разработчик: Владислав Баницкий
-# Версия: 1.1.4
-# Обновлено: 10.12.2025  
+# Версия: 1.1.5
+# Обновлено: 10.12.2026  
 # ==============================================================================================
 
 import threading
@@ -32,8 +32,8 @@ HEIGHT = 320
 W_WIDTH  = 250
 W_HEIGHT = 100
 
-VERSION = "1.1.4"
-ABOUT = f"2025, Vladislav Banitsky, v. {VERSION}"
+VERSION = "1.1.5"
+ABOUT = f"2026, Vladislav Banitsky, v. {VERSION}"
 
 # Настройки по умолчанию
 DEFAULT_SETTINGS = {
@@ -46,7 +46,8 @@ DEFAULT_SETTINGS = {
     "VOLUME": 0.5,
     "WIDGET_ALWAYS_ON_TOP": False,
     "AUTO_DETECT_SETTINGS": True,
-    "SNOW_IS_ON": True
+    "SNOW_IS_ON": True,
+    "START_IN_TRAY": False
 }
 
 # Цветовые схемы для тем
@@ -126,6 +127,7 @@ def minimize_to_tray():
         else:
             APP_IN_TRAY = True
         
+        save_tray_state(True)
         print("Приложение свернуто в трей")
         
     except Exception as e:
@@ -156,7 +158,7 @@ def _safe_restore():
         
         # Обновляем состояние
         APP_IN_TRAY = False
-        
+        save_tray_state(False)
         print("Приложение восстановлено из трея")
         
     except Exception as e:
@@ -277,6 +279,21 @@ def load_settings():
 def save_settings(settings):
     with open('settings.json', 'w', encoding='utf-8') as f:
         json.dump(settings, f, ensure_ascii=False, indent=4)
+
+
+# Функция для сохранения флага свёрнутости в трей
+def save_tray_state(in_tray):
+    try:
+        if os.path.exists('settings.json'):
+            with open('settings.json', 'r', encoding='utf-8') as f:
+                settings = json.load(f)
+        else:
+            settings = dict(DEFAULT_SETTINGS)
+        settings["START_IN_TRAY"] = bool(in_tray)
+        with open('settings.json', 'w', encoding='utf-8') as f:
+            json.dump(settings, f, ensure_ascii=False, indent=4)
+    except Exception as e:
+        print(f"Ошибка сохранения состояния трея: {e}")
 
 
 # Функция для центрирования окон
@@ -834,6 +851,7 @@ WIDGET_MODE = False
 WIDGET_ALWAYS_ON_TOP = settings.get("WIDGET_ALWAYS_ON_TOP", True)
 WIDGET_TRANSPARENCY = 0.9
 AUTO_DETECT_SETTINGS = settings.get("AUTO_DETECT_SETTINGS", True)  # до изменения настроек местоположение определяется автоматически
+START_IN_TRAY = settings.get("START_IN_TRAY", False)
 SOUND_INITIALIZED = init_sound()
 current_sound = None  # глобальная переменная для хранения текущего звука
 current_theme_name = THEME  # глобальная переменная для хранения названия темы
@@ -963,6 +981,8 @@ if not WIDGET_MODE:
 # Запуск основного цикла приложения
 try:
     root.protocol("WM_DELETE_WINDOW", on_closing)
+    if START_IN_TRAY:
+        root.after(200, minimize_to_tray)   # скрываем главное окно и создаём иконку в трее
     root.mainloop()
 finally:
     # При выходе из приложения останавливаем все звуки
