@@ -47,7 +47,10 @@ DEFAULT_SETTINGS = {
     "WIDGET_ALWAYS_ON_TOP": False,
     "AUTO_DETECT_SETTINGS": True,
     "SNOW_IS_ON": True,
-    "START_IN_TRAY": False
+    "START_IN_TRAY": False,
+    "WIDGET_MODE": False,
+    "WINDOW_GEOMETRY": None,   # "WxH+X+Y" для обычного окна
+    "WIDGET_GEOMETRY": None    # "WxH+X+Y" для виджета
 }
 
 # Цветовые схемы для тем
@@ -65,6 +68,38 @@ THEMES = {
         "splash_bg": "#1a1a1a"
     }
 }
+
+_save_geom_after_id = None
+
+
+# Функции для сохранения положения окна и виджета
+def _schedule_save_geometry():
+    """Отложенное сохранение геометрии (debounce 400 мс)"""
+    global _save_geom_after_id
+    if _save_geom_after_id is not None:
+        root.after_cancel(_save_geom_after_id)
+    _save_geom_after_id = root.after(400, _do_save_geometry)
+
+
+def _do_save_geometry():
+    global _save_geom_after_id, WINDOW_GEOMETRY, WIDGET_GEOMETRY
+    _save_geom_after_id = None
+    try:
+        if WIDGET_MODE:
+            WIDGET_GEOMETRY = f"{W_WIDTH}x{W_HEIGHT}+{root.winfo_x()}+{root.winfo_y()}"
+            save_ui_state(WIDGET_GEOMETRY=WIDGET_GEOMETRY)
+        else:
+            WINDOW_GEOMETRY = f"{root.winfo_width()}x{root.winfo_height()}+{root.winfo_x()}+{root.winfo_y()}"
+            save_ui_state(WINDOW_GEOMETRY=WINDOW_GEOMETRY)
+    except Exception as e:
+        print(f"Ошибка сохранения геометрии: {e}")
+
+
+def on_window_configure(event):
+    """Срабатывает при перемещении/изменении размера окна"""
+    # Реагируем только на события самого root-окна
+    if event.widget is root:
+        _schedule_save_geometry()
 
 
 # Функции для работы с треем
@@ -296,6 +331,25 @@ def save_tray_state(in_tray):
         print(f"Ошибка сохранения состояния трея: {e}")
 
 
+# Функция для сохранения флагов состояний (окно, виджет)
+def save_ui_state(**kwargs):
+    """
+    Сохраняет в settings.json только переданные ключи, не трогая остальные.
+    Пример: save_ui_state(WIDGET_MODE=True, WIDGET_GEOMETRY="250x100+100+200")
+    """
+    try:
+        if os.path.exists('settings.json'):
+            with open('settings.json', 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        else:
+            data = dict(DEFAULT_SETTINGS)
+        data.update(kwargs)
+        with open('settings.json', 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=4)
+    except Exception as e:
+        print(f"Ошибка сохранения UI-состояния: {e}")
+
+
 # Функция для центрирования окон
 def center_window(window, width, height):
     # Получаем размеры экрана
@@ -309,6 +363,28 @@ def center_window(window, width, height):
     # Устанавливаем положение окна
     window.geometry(f'{width}x{height}+{x}+{y}')
     
+
+# Функция для восстановления геометрии
+def _valid_geometry(geom, default_w, default_h):
+    """Проверяет, что геометрия влезает в экран; иначе возвращает None"""
+    if not geom:
+        return None
+    try:
+        size_part, x_part, y_part = geom.replace('+', ' +').replace('-', ' -').split()
+        # проще: разобрать регуляркой
+    except Exception:
+        pass
+    import re
+    m = re.match(r'^(\d+)x(\d+)([+-]\d+)([+-]\d+)$', geom)
+    if not m:
+        return None
+    w, h, x, y = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    # окно должно хотя бы частично быть на экране
+    if x < -w + 50 or y < -h + 50 or x > sw - 50 or y > sh - 50:
+        return None
+    return geom
+
 
 # Функция для корректного поиска файлов
 def resource_path(relative_path):
@@ -518,18 +594,25 @@ def update_tray_menu():
 
 
 # Функция для переключения режима виджета
-def toggle_widget_mode():
-    global WIDGET_MODE
-    
-    WIDGET_MODE = not WIDGET_MODE  # меняем состояние на противоположное (вкл./выкл.)
-    
+def toggle_widget_mode(target_geometry=None):
+    """
+    Переключает режим виджета.
+    target_geometry — необязательная строка "WxH+X+Y" для установки позиции
+                      (используется при восстановлении из конфига).
+    """
+    global WIDGET_MODE, _NORMAL_GEOMETRY
+
+    # сохраняем геометрию текущего режима ПЕРЕД переключением
+    _do_save_geometry()
+
+    WIDGET_MODE = not WIDGET_MODE
+    save_ui_state(WIDGET_MODE=WIDGET_MODE)
+
     if WIDGET_MODE:
-        # Включаем режим виджета
-        root.overrideredirect(True)  # Убираем рамку окна
+        root.overrideredirect(True)
         root.attributes('-topmost', WIDGET_ALWAYS_ON_TOP)
         root.attributes('-alpha', WIDGET_TRANSPARENCY)
-        
-        # Скрываем все элементы
+
         time_label.pack_forget()
         city_label.pack_forget()
         temper_label.pack_forget()
@@ -538,30 +621,38 @@ def toggle_widget_mode():
         author_label.pack_forget()
         settings_frame.place_forget()
         pin_frame.place_forget()
-        
-        # Перерисовываем элементы компактно
+
         pin_frame.pack(pady=10, padx=10, side="left")
         temper_label.pack(pady=10, padx=10, side="right")
         icon_label.pack(pady=10, padx=10, side="right")
-        
-        # Уменьшаем размер окна
-        root.geometry(f"{W_WIDTH}x{W_HEIGHT}")
-        
-        # Добавляем возможность перемещения окна
+
+        # --- позиция виджета ---
+        if target_geometry:
+            root.geometry(target_geometry)
+        else:
+            # сохраняем текущую позицию обычного окна, чтобы вернуться туда потом
+            try:
+                _NORMAL_GEOMETRY = root.geometry()
+            except Exception:
+                _NORMAL_GEOMETRY = None
+            # встаём туда, где виджет был в прошлый раз, либо по центру
+            saved = _valid_geometry(WIDGET_GEOMETRY, W_WIDTH, W_HEIGHT)
+            if saved:
+                root.geometry(saved)
+            else:
+                center_window(root, W_WIDTH, W_HEIGHT)
+
         root.bind('<Button-1>', start_move)
         root.bind('<B1-Motion>', on_move)
-        
+
     else:
-        # Выключаем режим виджета
-        root.overrideredirect(False)  # Возвращаем рамку окна
+        root.overrideredirect(False)
         root.attributes('-topmost', False)
         root.attributes('-alpha', 1.0)
-        
-        # Скрываем отрисованные элементы
+
         temper_label.pack_forget()
         icon_label.pack_forget()
-        
-        # Показываем все элементы в привычном виде
+
         time_label.pack(pady=3)
         city_label.pack(pady=3)
         temper_label.pack(pady=3)
@@ -570,16 +661,28 @@ def toggle_widget_mode():
         author_label.pack(pady=3, side=tk.BOTTOM)
         settings_frame.place(x=360, y=280, width=30, height=30)
         pin_frame.place(x=10, y=10, width=30, height=30)
-        # Возвращаем стандартные шрифты
+
         time_label.config(font=("Arial", 18, 'italic'))
         city_label.config(font=("Arial", 18, 'italic'))
         temper_label.config(font=("Arial", 24))
         condition_label.config(font=("Arial", 18, 'italic'))
-        
-        # Возвращаем стандартный размер окна
-        center_window(root, WIDTH, HEIGHT)
-        
-        # Убираем обработчики перемещения
+
+        # --- позиция обычного окна ---
+        # 1) пытаемся вернуть "базовую" позицию, запомненную до ухода в виджет
+        restored = False
+        if _NORMAL_GEOMETRY:
+            g = _valid_geometry(_NORMAL_GEOMETRY, WIDTH, HEIGHT)
+            if g:
+                root.geometry(g)
+                restored = True
+        # 2) иначе — из конфига
+        if not restored:
+            saved = _valid_geometry(WINDOW_GEOMETRY, WIDTH, HEIGHT)
+            if saved:
+                root.geometry(saved)
+            else:
+                center_window(root, WIDTH, HEIGHT)
+
         root.unbind('<Button-1>')
         root.unbind('<B1-Motion>')
         
@@ -801,7 +904,11 @@ def save_settings_by_button(city_var, temp_unit_var, time_format_var, language_v
         "VOLUME": VOLUME,
         "WIDGET_ALWAYS_ON_TOP": WIDGET_ALWAYS_ON_TOP,
         "SNOW_IS_ON": SNOW_IS_ON,
-        "AUTO_DETECT_SETTINGS": AUTO_DETECT_SETTINGS  # теперь считываем настройки пользователя
+        "AUTO_DETECT_SETTINGS": AUTO_DETECT_SETTINGS,  # теперь считываем настройки пользователя
+        "START_IN_TRAY": START_IN_TRAY,
+        "WIDGET_MODE": WIDGET_MODE,
+        "WINDOW_GEOMETRY": WINDOW_GEOMETRY,
+        "WIDGET_GEOMETRY": WIDGET_GEOMETRY,
     }
     save_settings(settings_to_save)
     
@@ -847,14 +954,17 @@ LANGUAGE = settings["LANGUAGE"]
 THEME = settings["THEME"]
 VOLUME = settings.get("VOLUME", 0.5)
 SNOW_IS_ON = settings.get("SNOW_IS_ON", True)
-WIDGET_MODE = False
 WIDGET_ALWAYS_ON_TOP = settings.get("WIDGET_ALWAYS_ON_TOP", True)
 WIDGET_TRANSPARENCY = 0.9
 AUTO_DETECT_SETTINGS = settings.get("AUTO_DETECT_SETTINGS", True)  # до изменения настроек местоположение определяется автоматически
 START_IN_TRAY = settings.get("START_IN_TRAY", False)
+WIDGET_MODE     = settings.get("WIDGET_MODE", False)
+WINDOW_GEOMETRY = settings.get("WINDOW_GEOMETRY", None)
+WIDGET_GEOMETRY = settings.get("WIDGET_GEOMETRY", None)
 SOUND_INITIALIZED = init_sound()
 current_sound = None  # глобальная переменная для хранения текущего звука
 current_theme_name = THEME  # глобальная переменная для хранения названия темы
+_NORMAL_GEOMETRY = None  # глобальная переменная для хранения геометрии обычного окна, чтобы вернуться в него из режима виджета
 
 # Применяем автоопределение настроек, если включено
 if AUTO_DETECT_SETTINGS:
@@ -867,9 +977,19 @@ if AUTO_DETECT_SETTINGS:
 # Создаем главное окно
 root = tk.Tk()
 root.title(f"WinWeather {VERSION}")
-center_window(root, WIDTH, HEIGHT)
+geom_to_apply = _valid_geometry(WINDOW_GEOMETRY, WIDTH, HEIGHT)
+if geom_to_apply:
+    root.geometry(geom_to_apply)
+else:
+    center_window(root, WIDTH, HEIGHT)
 root.resizable(width=False, height=False)
 root.iconbitmap(resource_path('./resources/images/WinWeather.ico'))  
+
+# Запоминаем «базовую» позицию обычного окна, чтобы при выходе из виджета вернуться туда
+try:
+    _NORMAL_GEOMETRY = root.geometry()   # например "400x320+500+300"
+except Exception:
+    _NORMAL_GEOMETRY = None
 
 # Применяем тему сразу после создания окна
 if THEME == "auto":  # тема автоматическая?
@@ -981,8 +1101,27 @@ if not WIDGET_MODE:
 # Запуск основного цикла приложения
 try:
     root.protocol("WM_DELETE_WINDOW", on_closing)
+    root.bind("<Configure>", on_window_configure)  # отслеживаем изменения геометрии окна
+    # Показываем элементы (если не в режиме виджета — как раньше)
+    if not WIDGET_MODE:
+        time_label.pack(pady=3)
+        city_label.pack(pady=3)
+        temper_label.pack(pady=3)
+        condition_label.pack(pady=3)
+        icon_label.pack(pady=3)
+        author_label.pack(pady=3, side=tk.BOTTOM)
+
+    # --- восстановление режима виджета ---
+    if WIDGET_MODE:
+        # toggle_widget_mode «перевернёт» флаг, поэтому временно сбросим его
+        WIDGET_MODE = False
+        root.after(50, lambda: toggle_widget_mode(
+            target_geometry=_valid_geometry(WIDGET_GEOMETRY, W_WIDTH, W_HEIGHT)
+        ))
+
+    # --- восстановление «свёрнуто в трей» ---
     if START_IN_TRAY:
-        root.after(200, minimize_to_tray)   # скрываем главное окно и создаём иконку в трее
+        root.after(200, minimize_to_tray)
     root.mainloop()
 finally:
     # При выходе из приложения останавливаем все звуки
