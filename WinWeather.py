@@ -3,8 +3,8 @@
 # Поддерживаются два режима работы: оконное приложение (главное окно и окно настроек) и виджет.
 # GitHub: https://github.com/VladislavBanitsky/WinWeather
 # Разработчик: Владислав Баницкий
-# Версия: 1.1.6
-# Обновлено: 10.12.2026  
+# Версия: 1.1.7
+# Обновлено: 22.12.2026  
 # ==============================================================================================
 
 import threading
@@ -20,6 +20,7 @@ import os
 import pygame  # для работы со звуком
 from pygame import mixer
 import pystray
+import winreg
 from SnowOnDesktop import SnowDesktopOverlay
 
 snow_overlay = None  # Глобальная переменная для снега
@@ -27,13 +28,14 @@ systray_icon = None
 APP_IN_TRAY = False
 
 WIDTH = 400
-HEIGHT = 320
+HEIGHT = 350
 
 W_WIDTH  = 250
 W_HEIGHT = 100
 
-VERSION = "1.1.6"
+VERSION = "1.1.7"
 ABOUT = f"2026, Vladislav Banitsky, v. {VERSION}"
+AUTOSTART_REG_NAME = "WinWeather"
 
 # Настройки по умолчанию
 DEFAULT_SETTINGS = {
@@ -50,7 +52,8 @@ DEFAULT_SETTINGS = {
     "START_IN_TRAY": False,
     "WIDGET_MODE": False,
     "WINDOW_GEOMETRY": None,   # "WxH+X+Y" для обычного окна
-    "WIDGET_GEOMETRY": None    # "WxH+X+Y" для виджета
+    "WIDGET_GEOMETRY": None,    # "WxH+X+Y" для виджета
+    "AUTOSTART": False
 }
 
 # Цветовые схемы для тем
@@ -329,6 +332,42 @@ def save_tray_state(in_tray):
             json.dump(settings, f, ensure_ascii=False, indent=4)
     except Exception as e:
         print(f"Ошибка сохранения состояния трея: {e}")
+
+def is_autostart_enabled():
+    """Проверяет, включена ли автозагрузка"""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Run",
+                            0, winreg.KEY_READ) as key:
+            winreg.QueryValueEx(key, AUTOSTART_REG_NAME)
+            return True
+    except FileNotFoundError:
+        return False
+    except Exception as e:
+        print(f"Ошибка проверки автозагрузки: {e}")
+        return False
+
+
+def set_autostart(enabled):
+    try:
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path,
+                            0, winreg.KEY_SET_VALUE) as key:
+            if enabled:
+                # Для --onefile: сбрасываем окружение PyInstaller перед запуском
+                cmd_value = (
+                    f'cmd /c "set PYINSTALLER_RESET_ENVIRONMENT=1 && '
+                    f'start "" "{sys.executable}""'
+                )
+                winreg.SetValueEx(key, AUTOSTART_REG_NAME, 0,
+                                  winreg.REG_SZ, cmd_value)
+            else:
+                try:
+                    winreg.DeleteValue(key, AUTOSTART_REG_NAME)
+                except FileNotFoundError:
+                    pass
+    except Exception as e:
+        print(f"Ошибка изменения автозагрузки: {e}")
 
 
 # Функция для сохранения флагов состояний (окно, виджет)
@@ -829,12 +868,25 @@ def open_settings():
                  values=["да" if LANGUAGE == "ru" else "yes",
                          "нет" if LANGUAGE == "ru" else "no"], state="readonly", width=18).grid(row=row, column=1, padx=10, pady=5, sticky='ew')    
     
+    # Автозагрузка
+    row += 1
+    autostart_var = tk.BooleanVar(value=is_autostart_enabled())
+    tk.Label(settings_window,
+             text="Автозагрузка:" if LANGUAGE == "ru" else "Autostart:",
+             bg=current_theme["bg"], fg=current_theme["fg"]).grid(
+        row=row, column=0, padx=10, pady=5, sticky='w')
+    tk.Checkbutton(settings_window, variable=autostart_var,
+                   bg=current_theme["bg"], fg=current_theme["fg"],
+                   activebackground=current_theme["bg"],
+                   selectcolor=current_theme["bg"]).grid(
+        row=row, column=1, padx=10, pady=5, sticky='w')
+    
     # Кнопка сохранения
     row += 1
     save_button = ttk.Button(settings_window, 
                              text="Сохранить" if LANGUAGE == "ru" else "Save", 
                              command=lambda: save_settings_by_button(city_var, temp_unit_var, time_format_var, language_var,
-                                                                     theme_var, volume_var, widget_top_var, settings_window, snow_is_on_var))
+                                                                     theme_var, volume_var, widget_top_var, settings_window, snow_is_on_var, autostart_var))
     save_button.grid(row=row, column=0, columnspan=2, pady=20)
     
     # Настройка веса столбцов для правильного растяжения
@@ -843,7 +895,7 @@ def open_settings():
 
     
 # Функция для кнопки сохранения
-def save_settings_by_button(city_var, temp_unit_var, time_format_var, language_var, theme_var, volume_var, widget_top_var, settings_window, snow_is_on_var):
+def save_settings_by_button(city_var, temp_unit_var, time_format_var, language_var, theme_var, volume_var, widget_top_var, settings_window, snow_is_on_var, autostart_var):
     global CITY, TEMP_UNIT, TIME_FORMAT, LANGUAGE, THEME, VOLUME, current_sound, AUTO_DETECT_SETTINGS, WIDGET_ALWAYS_ON_TOP, SNOW_IS_ON, snow_overlay
     
     TEMP_UNIT = temp_unit_var.get()
@@ -851,6 +903,7 @@ def save_settings_by_button(city_var, temp_unit_var, time_format_var, language_v
     LANGUAGE = language_var.get()
     THEME = theme_var.get()
     VOLUME = volume_var.get()
+    AUTOSTART = autostart_var.get(),
         
     # Проверяем, как будет определяться местоположение для запроса к API
     if city_var.get() == "определить по IP" or city_var.get() == "identify by IP":
@@ -889,6 +942,8 @@ def save_settings_by_button(city_var, temp_unit_var, time_format_var, language_v
             # Скрываем снег, если он есть
             snow_overlay.hide()
     
+    set_autostart(AUTOSTART)
+    
     # Обновляем громкость текущего звука
     if current_sound:
         current_sound.set_volume(VOLUME)
@@ -909,6 +964,7 @@ def save_settings_by_button(city_var, temp_unit_var, time_format_var, language_v
         "WIDGET_MODE": WIDGET_MODE,
         "WINDOW_GEOMETRY": WINDOW_GEOMETRY,
         "WIDGET_GEOMETRY": WIDGET_GEOMETRY,
+        "AUTOSTART": AUTOSTART,
     }
     save_settings(settings_to_save)
     
@@ -961,6 +1017,7 @@ START_IN_TRAY = settings.get("START_IN_TRAY", False)
 WIDGET_MODE     = settings.get("WIDGET_MODE", False)
 WINDOW_GEOMETRY = settings.get("WINDOW_GEOMETRY", None)
 WIDGET_GEOMETRY = settings.get("WIDGET_GEOMETRY", None)
+AUTOSTART = settings.get("AUTOSTART", False)
 SOUND_INITIALIZED = init_sound()
 current_sound = None  # глобальная переменная для хранения текущего звука
 current_theme_name = THEME  # глобальная переменная для хранения названия темы
